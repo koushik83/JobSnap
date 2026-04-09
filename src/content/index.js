@@ -8,7 +8,7 @@ let lastCapturedUrl = null;
 let pendingResumeFilename = null;
 let appliedDetected = false;
 
-// --- Main capture function ---
+// --- Main capture function (staging approach) ---
 async function captureJob(triggerType) {
   const currentUrl = window.location.href;
 
@@ -27,7 +27,6 @@ async function captureJob(triggerType) {
       console.log(LOG_PREFIX, 'Duplicate detected, skipping capture');
       lastCapturedUrl = currentUrl;
 
-      // If we have a resume filename, attach it to the existing job
       if (pendingResumeFilename) {
         await chrome.runtime.sendMessage({
           type: 'UPDATE_JOB_BY_URL',
@@ -40,8 +39,13 @@ async function captureJob(triggerType) {
       return;
     }
 
+    // STAGE 1: Grab page text instantly and send to background for async processing
     const pageText = document.body.innerText || '';
-    console.log(LOG_PREFIX, 'Sending page text to LLM (' + pageText.length + ' chars)');
+    console.log(LOG_PREFIX, 'Staging page text (' + pageText.length + ' chars)');
+
+    // Show immediate feedback
+    showToast('Capturing...', 'Extracting job details');
+    lastCapturedUrl = currentUrl;
 
     const payload = {
       pageText,
@@ -49,30 +53,35 @@ async function captureJob(triggerType) {
       trigger: triggerType,
     };
 
-    // Attach resume filename if we have one
     if (pendingResumeFilename) {
       payload.resumeFilename = pendingResumeFilename;
       pendingResumeFilename = null;
     }
 
-    const response = await chrome.runtime.sendMessage({
+    // Fire and forget — don't await the LLM call
+    chrome.runtime.sendMessage({
       type: 'EXTRACT_AND_SAVE',
       payload,
+    }).then((response) => {
+      if (response.type === 'SAVE_CONFIRMED') {
+        showToast(response.payload.job.title, response.payload.job.company);
+      } else if (response.type === 'NOT_A_JOB') {
+        lastCapturedUrl = null; // Allow retry
+        console.log(LOG_PREFIX, 'LLM says this is not a job listing');
+      } else if (response.type === 'NO_API_KEY') {
+        lastCapturedUrl = null;
+        showToast('Setup needed', 'Add your API key in the popup');
+      } else if (response.type === 'DUPLICATE_FOUND') {
+        console.log(LOG_PREFIX, 'Duplicate caught at save time');
+      } else if (response.type === 'ERROR') {
+        lastCapturedUrl = null;
+        console.warn(LOG_PREFIX, 'Capture error:', response.payload.error);
+      }
+    }).catch((err) => {
+      lastCapturedUrl = null;
+      console.warn(LOG_PREFIX, 'Capture failed:', err);
     });
 
-    if (response.type === 'SAVE_CONFIRMED') {
-      lastCapturedUrl = currentUrl;
-      showToast(response.payload.job.title, response.payload.job.company);
-    } else if (response.type === 'NOT_A_JOB') {
-      console.log(LOG_PREFIX, 'LLM says this is not a job listing');
-    } else if (response.type === 'NO_API_KEY') {
-      console.warn(LOG_PREFIX, 'No API key set — open JobSnap popup to configure');
-    } else if (response.type === 'DUPLICATE_FOUND') {
-      lastCapturedUrl = currentUrl;
-      console.log(LOG_PREFIX, 'Duplicate caught at save time');
-    } else if (response.type === 'ERROR') {
-      console.warn(LOG_PREFIX, 'Capture error:', response.payload.error);
-    }
   } catch (err) {
     console.warn(LOG_PREFIX, 'Capture failed:', err);
   }
@@ -83,7 +92,6 @@ function onResumeDetected(filename) {
   pendingResumeFilename = filename;
   console.log(LOG_PREFIX, 'Resume filename stored:', filename);
 
-  // Also try to attach to an existing job for this URL
   const currentUrl = window.location.href;
   chrome.runtime.sendMessage({
     type: 'UPDATE_JOB_BY_URL',
@@ -95,7 +103,6 @@ function onResumeDetected(filename) {
     }
   }).catch(() => {});
 
-  // If job hasn't been captured yet, trigger a capture now
   if (currentUrl !== lastCapturedUrl) {
     captureJob('resume_upload');
   }
@@ -108,10 +115,8 @@ function onAppliedDetected(source) {
 
   console.log(LOG_PREFIX, 'Application success detected via:', source);
 
-  // Try to mark the most recent job for this URL as "applied"
   const currentUrl = window.location.href;
 
-  // First try exact URL match
   chrome.runtime.sendMessage({
     type: 'MARK_APPLIED_BY_URL',
     payload: { url: currentUrl },
@@ -120,8 +125,6 @@ function onAppliedDetected(source) {
       console.log(LOG_PREFIX, 'Job auto-marked as applied:', res.payload.job.title);
       showToast('Applied!', res.payload.job.title + ' @ ' + res.payload.job.company);
     } else if (res.type === 'NOT_FOUND') {
-      // The thank-you page URL is different from the JD URL
-      // Try to mark the most recently saved job as applied
       chrome.runtime.sendMessage({
         type: 'MARK_RECENT_APPLIED',
         payload: { domain: new URL(currentUrl).hostname },
