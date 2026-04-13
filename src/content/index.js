@@ -2,6 +2,12 @@ import { attachTriggers } from './triggers.js';
 import { showToast } from './toast.js';
 import { LOG_PREFIX } from '../utils/constants.js';
 
+// Guard against double-injection (manifest match + popup injection)
+// Version tag ensures new builds always run even if old script set the flag
+const JOBSNAP_VERSION = 2;
+if (window.__jobsnap_loaded !== JOBSNAP_VERSION) {
+window.__jobsnap_loaded = JOBSNAP_VERSION;
+
 console.log(LOG_PREFIX, 'Content script loaded on:', window.location.href);
 
 let lastCapturedUrl = null;
@@ -64,7 +70,9 @@ async function captureJob(triggerType) {
       payload,
     }).then((response) => {
       if (response.type === 'SAVE_CONFIRMED') {
-        showToast(response.payload.job.title, response.payload.job.company);
+        const job = response.payload.job;
+        const prefix = job.status === 'applied' ? 'Applied!' : 'Saved';
+        showToast(prefix + ' ' + (job.title || ''), job.company);
       } else if (response.type === 'NOT_A_JOB') {
         lastCapturedUrl = null; // Allow retry
         console.log(LOG_PREFIX, 'LLM says this is not a job listing');
@@ -138,7 +146,7 @@ function onAppliedDetected(source) {
   }).catch(() => {});
 }
 
-// Attach all triggers
+// Attach all triggers — apply click detection + resume upload + success detection
 const { rearm } = attachTriggers(captureJob, onResumeDetected, onAppliedDetected);
 
 // Listen for manual save from popup
@@ -150,3 +158,5 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   return true;
 });
+
+} // end guard against double-injection

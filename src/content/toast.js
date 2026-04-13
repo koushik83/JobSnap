@@ -3,10 +3,10 @@ import { TOAST_DURATION_MS, LOG_PREFIX } from '../utils/constants.js';
 let currentToast = null;
 
 export function showToast(title, company) {
-  if (currentToast) {
+  if (currentToast && typeof currentToast.remove === 'function') {
     currentToast.remove();
-    currentToast = null;
   }
+  currentToast = null;
 
   const host = document.createElement('div');
   host.id = 'jobsnap-toast-host';
