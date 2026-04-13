@@ -26,6 +26,23 @@ function deadlineColor(dateStr) {
   return 'text-gray-400';
 }
 
+function NotesField({ value, onSave }) {
+  const [text, setText] = useState(value);
+  useEffect(() => setText(value), [value]);
+  return (
+    <div>
+      <label className="text-xs text-gray-500 block mb-1">Notes</label>
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={() => { if (text !== value) onSave(text); }}
+        placeholder="Add notes... e.g. recruiter contact, follow-up date"
+        className="w-full bg-[#16213e] border border-gray-700 rounded-md p-2 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-[#e94560] min-h-[80px] resize-y"
+      />
+    </div>
+  );
+}
+
 export default function App() {
   const [jobs, setJobs] = useState([]);
   const [selectedJob, setSelectedJob] = useState(null);
@@ -69,7 +86,13 @@ export default function App() {
   async function searchJobs(query) {
     if (!query.trim()) return loadJobs();
     const res = await chrome.runtime.sendMessage({ type: 'SEARCH_JOBS', payload: { query } });
-    if (res.type === 'JOBS_RESULT') setJobs(res.payload.jobs);
+    if (res.type === 'JOBS_RESULT') {
+      let results = res.payload.jobs;
+      if (statusFilter !== 'all') {
+        results = results.filter((j) => j.status === statusFilter);
+      }
+      setJobs(results);
+    }
   }
 
   async function updateJob(id, fields) {
@@ -177,15 +200,10 @@ export default function App() {
           </div>
 
           {/* Notes */}
-          <div>
-            <label className="text-xs text-gray-500 block mb-1">Notes</label>
-            <textarea
-              value={selectedJob.notes || ''}
-              onChange={(e) => updateJob(selectedJob.id, { notes: e.target.value })}
-              placeholder="Add notes... e.g. recruiter contact, follow-up date"
-              className="w-full bg-[#16213e] border border-gray-700 rounded-md p-2 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-[#e94560] min-h-[80px] resize-y"
-            />
-          </div>
+          <NotesField
+            value={selectedJob.notes || ''}
+            onSave={(notes) => updateJob(selectedJob.id, { notes })}
+          />
 
           {/* Resume */}
           {selectedJob.resumeFilename && (
