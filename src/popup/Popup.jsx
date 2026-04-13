@@ -3,36 +3,29 @@ import React, { useEffect, useState } from 'react';
 export default function Popup() {
   const [jobs, setJobs] = useState([]);
   const [loading, setLoading] = useState(true);
-  const [hasApiKey, setHasApiKey] = useState(null);
-  const [apiKeyInput, setApiKeyInput] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState(null);
 
   useEffect(() => {
-    // Check API key and load recent jobs
-    Promise.all([
-      chrome.runtime.sendMessage({ type: 'GET_API_KEY', payload: {} }),
-      chrome.runtime.sendMessage({ type: 'GET_RECENT', payload: { limit: 5 } }),
-    ])
-      .then(([keyRes, jobsRes]) => {
-        setHasApiKey(keyRes.payload.hasKey);
+    // Load recent jobs
+    chrome.runtime.sendMessage({ type: 'GET_RECENT', payload: { limit: 5 } })
+      .then((jobsRes) => {
         if (jobsRes.type === 'JOBS_RESULT') {
           setJobs(jobsRes.payload.jobs);
         }
       })
       .catch((err) => console.warn('[JobSnap]', err))
       .finally(() => setLoading(false));
-  }, []);
 
-  async function saveApiKey() {
-    if (!apiKeyInput.trim()) return;
-    await chrome.runtime.sendMessage({
-      type: 'SAVE_API_KEY',
-      payload: { key: apiKeyInput.trim() },
+    // Auto-inject content script into active tab (covers sites not in manifest matches)
+    chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
+      if (!tab?.id || !tab.url || tab.url.startsWith('chrome://')) return;
+      chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        files: ['content.js'],
+      }).catch(() => {}); // Silently fail if already injected or no permission
     });
-    setHasApiKey(true);
-    setApiKeyInput('');
-  }
+  }, []);
 
   async function manualSave() {
     setSaving(true);
@@ -58,34 +51,36 @@ export default function Popup() {
         return;
       }
 
-      setSaveStatus('Extracting with AI...');
+      // Instant feedback — fire and forget, don't block on LLM
+      setSaveStatus('Capturing...');
+      setSaving(false);
 
-      const response = await chrome.runtime.sendMessage({
+      chrome.runtime.sendMessage({
         type: 'EXTRACT_AND_SAVE',
         payload: {
           pageText,
           url: tab.url,
           trigger: 'manual_save',
         },
+      }).then(async (response) => {
+        if (response.type === 'SAVE_CONFIRMED') {
+          const jobsRes = await chrome.runtime.sendMessage({ type: 'GET_RECENT', payload: { limit: 5 } });
+          if (jobsRes.type === 'JOBS_RESULT') setJobs(jobsRes.payload.jobs);
+          setSaveStatus('Saved: ' + (response.payload.job.title || 'Job captured'));
+          setTimeout(() => setSaveStatus(null), 3000);
+        } else if (response.type === 'NOT_A_JOB') {
+          setSaveStatus('Not a job listing');
+        } else if (response.type === 'DUPLICATE_FOUND') {
+          setSaveStatus('Already saved');
+        } else {
+          setSaveStatus('Error: ' + (response.payload?.error || 'Unknown'));
+        }
+      }).catch((err) => {
+        setSaveStatus('Error: ' + err.message);
       });
 
-      if (response.type === 'SAVE_CONFIRMED') {
-        const jobsRes = await chrome.runtime.sendMessage({ type: 'GET_RECENT', payload: { limit: 5 } });
-        if (jobsRes.type === 'JOBS_RESULT') setJobs(jobsRes.payload.jobs);
-        setSaveStatus('Saved: ' + (response.payload.job.title || 'Job captured'));
-        setTimeout(() => setSaveStatus(null), 3000);
-      } else if (response.type === 'NOT_A_JOB') {
-        setSaveStatus('Not a job listing');
-      } else if (response.type === 'NO_API_KEY') {
-        setSaveStatus('Set your API key first');
-      } else if (response.type === 'DUPLICATE_FOUND') {
-        setSaveStatus('Already saved');
-      } else {
-        setSaveStatus('Error: ' + (response.payload?.error || 'Unknown'));
-      }
     } catch (err) {
       setSaveStatus('Error: ' + err.message);
-    } finally {
       setSaving(false);
     }
   }
@@ -108,7 +103,7 @@ export default function Popup() {
         <span className="text-lg font-bold text-[#e94560]">JobSnap</span>
         <button
           onClick={manualSave}
-          disabled={saving || !hasApiKey}
+          disabled={saving}
           className="text-xs bg-[#e94560] hover:bg-[#c73e54] disabled:bg-gray-600 px-3 py-1.5 rounded-md transition-colors"
         >
           {saving ? 'Saving...' : 'Save This Job'}
@@ -119,28 +114,6 @@ export default function Popup() {
       {saveStatus && (
         <div className="px-4 py-1.5 bg-[#16213e] text-xs text-center text-gray-300">
           {saveStatus}
-        </div>
-      )}
-
-      {/* API Key setup */}
-      {hasApiKey === false && (
-        <div className="px-4 py-3 border-b border-gray-700 bg-[#16213e]">
-          <p className="text-xs text-gray-300 mb-2">Enter your Gemini API key to get started:</p>
-          <div className="flex gap-2">
-            <input
-              type="password"
-              value={apiKeyInput}
-              onChange={(e) => setApiKeyInput(e.target.value)}
-              placeholder="AIza..."
-              className="flex-1 text-xs bg-[#1a1a2e] border border-gray-600 rounded px-2 py-1.5 text-white placeholder-gray-500 focus:outline-none focus:border-[#e94560]"
-            />
-            <button
-              onClick={saveApiKey}
-              className="text-xs bg-[#4ecca3] hover:bg-[#3db890] px-3 py-1.5 rounded transition-colors text-black font-medium"
-            >
-              Save
-            </button>
-          </div>
         </div>
       )}
 

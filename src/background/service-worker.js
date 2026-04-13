@@ -27,11 +27,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return true;
 });
 
-async function getApiKey() {
-  const result = await chrome.storage.local.get('gemini_api_key');
-  return result.gemini_api_key || null;
-}
-
 function detectPlatform(url) {
   if (/linkedin\.com/i.test(url)) return 'linkedin';
   if (/indeed\.com/i.test(url)) return 'indeed';
@@ -135,17 +130,12 @@ async function handleMessage(message, sender) {
       case 'EXTRACT_AND_SAVE': {
         const { pageText, url, trigger } = message.payload;
 
-        const apiKey = await getApiKey();
-        if (!apiKey) {
-          return { type: 'NO_API_KEY' };
-        }
-
         const existing = await getByUrl(url);
         if (existing) {
           return { type: 'DUPLICATE_FOUND', payload: { existingJob: existing } };
         }
 
-        const result = await extractJobWithLLM(pageText, apiKey);
+        const result = await extractJobWithLLM(pageText);
 
         if (!result.success) {
           return { type: 'ERROR', payload: { error: result.error } };
@@ -175,9 +165,9 @@ async function handleMessage(message, sender) {
           closingDate: extracted.closingDate || null,
           rawHTML: null,
           resumeFilename: message.payload.resumeFilename || null,
-          status: 'saved',
+          status: trigger === 'apply_click' ? 'applied' : 'saved',
           notes: '',
-          appliedAt: null,
+          appliedAt: trigger === 'apply_click' ? new Date().toISOString() : null,
           followUpAt: null,
           screenshot: null,
         };
@@ -238,16 +228,6 @@ async function handleMessage(message, sender) {
       case 'GET_STATS': {
         const stats = await getStats();
         return { type: 'STATS_RESULT', payload: { stats } };
-      }
-
-      case 'SAVE_API_KEY': {
-        await chrome.storage.local.set({ gemini_api_key: message.payload.key });
-        return { type: 'API_KEY_SAVED' };
-      }
-
-      case 'GET_API_KEY': {
-        const key = await getApiKey();
-        return { type: 'API_KEY_RESULT', payload: { hasKey: !!key } };
       }
 
       case 'UPDATE_JOB_BY_URL': {
